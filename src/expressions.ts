@@ -236,10 +236,17 @@ export const selectString = (
 	condition: GitHubExpression<boolean>,
 	whenTrue: GitHubStringValue,
 	whenFalse: GitHubStringValue,
-): GitHubExpression<string> =>
-	expr(
-		`${booleanExpressionValue(condition, "&&")} && ${booleanExpressionValue(whenTrue, "&&")} || ${expressionValue(whenFalse)}`,
-	);
+): GitHubExpression<string> => {
+	const selected = `${booleanExpressionValue(condition, "&&")} && ${booleanExpressionValue(whenTrue, "&&")}`;
+	// A non-empty literal is always truthy, so `cond && a || b` is exact.
+	if (!isGitHubExpression(whenTrue) && whenTrue !== "") {
+		return expr(`${selected} || ${expressionValue(whenFalse)}`);
+	}
+	// An empty `a` is falsy and would fall through to `b`, so guard `b` with
+	// `!cond` and end in `''`. An empty literal `a` can never be selected.
+	const otherwise = `${booleanExpressionValue(not(condition), "&&")} && ${booleanExpressionValue(whenFalse, "&&")} || ''`;
+	return expr(whenTrue === "" ? otherwise : `${selected} || ${otherwise}`);
+};
 
 export function valueOr(
 	first: GitHubBooleanValue,

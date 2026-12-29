@@ -140,12 +140,13 @@ test("typed context helpers generate expressions without stringly property acces
 
 const evaluateExpression = (
 	rendered: string,
-	context: { refName: string; eventName: string; environment: string },
+	context: { refName: string; eventName: string; environment: string; headRef?: string },
 ): unknown => {
 	const source = rendered.replace(/^\$\{\{\s*/, "").replace(/\s*\}\}$/, "");
 	const githubData = new data.Dictionary();
 	githubData.add("ref_name", new data.StringData(context.refName));
 	githubData.add("event_name", new data.StringData(context.eventName));
+	githubData.add("head_ref", new data.StringData(context.headRef ?? ""));
 	const inputsData = new data.Dictionary();
 	inputsData.add("environment", new data.StringData(context.environment));
 	const contextData = new data.Dictionary();
@@ -180,7 +181,7 @@ test("selectString groups a valueOr true branch", () => {
 	);
 	assert.equal(
 		rendered,
-		"${{ github.event_name == 'push' && (inputs.environment || github.ref_name) || 'preview' }}",
+		"${{ github.event_name == 'push' && (inputs.environment || github.ref_name) || !(github.event_name == 'push') && 'preview' || '' }}",
 	);
 	assert.equal(
 		evaluateExpression(rendered, { refName: "feature-x", eventName: "pull_request", environment: "" }),
@@ -190,6 +191,96 @@ test("selectString groups a valueOr true branch", () => {
 		evaluateExpression(rendered, { refName: "feature-x", eventName: "push", environment: "" }),
 		"feature-x",
 	);
+});
+
+test("selectString returns an empty literal true branch", () => {
+	const rendered = selectString(eq(github.refName, "main"), "", "--dry-run");
+	assert.equal(rendered, "${{ !(github.ref_name == 'main') && '--dry-run' || '' }}");
+	assert.equal(evaluateExpression(rendered, { refName: "main", eventName: "push", environment: "" }), "");
+	assert.equal(
+		evaluateExpression(rendered, { refName: "feature-x", eventName: "push", environment: "" }),
+		"--dry-run",
+	);
+});
+
+test("selectString returns an expression true branch that is empty at run time", () => {
+	const rendered = selectString(eq(github.eventName, "push"), github.headRef, "none");
+	assert.equal(
+		rendered,
+		"${{ github.event_name == 'push' && github.head_ref || !(github.event_name == 'push') && 'none' || '' }}",
+	);
+	assert.equal(
+		evaluateExpression(rendered, { refName: "main", eventName: "push", environment: "" }),
+		"",
+	);
+	assert.equal(
+		evaluateExpression(rendered, {
+			refName: "main",
+			eventName: "push",
+			environment: "",
+			headRef: "topic",
+		}),
+		"topic",
+	);
+	assert.equal(
+		evaluateExpression(rendered, {
+			refName: "main",
+			eventName: "pull_request",
+			environment: "",
+			headRef: "topic",
+		}),
+		"none",
+	);
+});
+
+test("selectString picks the right branch for composed conditions and valueOr branches", () => {
+	const conditions = [
+		{
+			condition: and(eq(github.eventName, "push"), eq(github.refName, "main")),
+			holds: (c: { refName: string; eventName: string }) =>
+				c.eventName === "push" && c.refName === "main",
+		},
+		{
+			condition: or(eq(github.eventName, "push"), eq(github.refName, "main")),
+			holds: (c: { refName: string; eventName: string }) =>
+				c.eventName === "push" || c.refName === "main",
+		},
+		{
+			condition: not(eq(github.refName, "main")),
+			holds: (c: { refName: string; eventName: string }) => c.refName !== "main",
+		},
+		{
+			condition: not(or(eq(github.eventName, "push"), eq(github.refName, "main"))),
+			holds: (c: { refName: string; eventName: string }) =>
+				!(c.eventName === "push" || c.refName === "main"),
+		},
+	];
+	const whenTrue = valueOr(input<string>("environment"), github.headRef);
+	const whenFalse = valueOr(github.headRef, input<string>("environment"));
+	for (const { condition, holds } of conditions) {
+		for (const literalTrue of [true, false]) {
+			const rendered = selectString(condition, literalTrue ? "" : whenTrue, whenFalse);
+			for (const refName of ["main", "feature"]) {
+				for (const eventName of ["push", "pull_request"]) {
+					for (const environment of ["", "prod"]) {
+						for (const headRef of ["", "topic"]) {
+							const context = { refName, eventName, environment, headRef };
+							const expected = holds(context)
+								? literalTrue
+									? ""
+									: environment || headRef
+								: headRef || environment;
+							assert.equal(
+								evaluateExpression(rendered, context),
+								expected,
+								`${rendered} with ${JSON.stringify(context)}`,
+							);
+						}
+					}
+				}
+			}
+		}
+	}
 });
 
 test("expression subpath exports the typed namespace", () => {
